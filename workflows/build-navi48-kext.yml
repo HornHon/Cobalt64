@@ -13,7 +13,10 @@
 #      Kernel > Add 的 Navi48Bringup.kext 一项 Enabled 改为 true
 #
 # 说明：
-#   - macos-14 runner 是 arm64，但 clang 会按 Makefile 的 -arch x86_64 交叉编译，产物仍是 x86_64。
+#   - runner 用 macos-15-intel（原生 x86_64）。macos-14 镜像已于 2026-11-02 被 GitHub 下线，
+#     继续用会直接报 "The configuration 'macos-14-arm64-us-default' is not supported" 并在启动前被取消。
+#   - 若你的账号/仓库取不到 macos-15-intel，可退回 macos-15（arm64）：clang 会按 Makefile 的
+#     -arch x86_64 交叉编译，产物仍是 x86_64，只是构建稍慢。
 #   - 固件来自 linux-firmware 的 amdgpu/，用 blobless + sparse checkout 只拉这一目录，避免整仓数 GB。
 #   - fetch-firmware.sh 对固件做 sha256 比对：若上游固件已滚动，会打印 DIFFERS 但继续（非致命）。
 
@@ -24,7 +27,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-15-intel
     timeout-minutes: 60
 
     steps:
