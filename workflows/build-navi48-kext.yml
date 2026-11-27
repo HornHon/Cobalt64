@@ -1,0 +1,81 @@
+# GitHub Actions：在 macOS runner 上编译 Navi48Bringup.kext
+#
+# 用途：本机是 Windows、手边又没有 Mac 时，用 GitHub 免费的 macOS runner 完成 kext 构建。
+# 前置：需要一个 GitHub 账号，并对 Almosst-DEV/Cobalt64 做一次 fork（或把源码推到你自己的仓库）。
+#
+# 用法：
+#   1. fork https://github.com/Almosst-DEV/Cobalt64
+#   2. 在你 fork 的仓库里新建 .github/workflows/build-kext.yml，内容为本文件
+#      （注意：文件必须放在 .github/workflows/ 下，GitHub 才会识别）
+#   3. Actions 页面 → 左侧 "build-navi48-kext" → Run workflow
+#   4. 跑完后在本次 run 的 Artifacts 里下载 Navi48Bringup-kext.zip
+#   5. 解压出 Navi48Bringup.kext，放进 EFI/OC/Kexts/，再把 config.plist 里
+#      Kernel > Add 的 Navi48Bringup.kext 一项 Enabled 改为 true
+#
+# 说明：
+#   - macos-14 runner 是 arm64，但 clang 会按 Makefile 的 -arch x86_64 交叉编译，产物仍是 x86_64。
+#   - 固件来自 linux-firmware 的 amdgpu/，用 blobless + sparse checkout 只拉这一目录，避免整仓数 GB。
+#   - fetch-firmware.sh 对固件做 sha256 比对：若上游固件已滚动，会打印 DIFFERS 但继续（非致命）。
+
+name: build-navi48-kext
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout Cobalt64
+        uses: actions/checkout@v4
+
+      - name: Toolchain info
+        run: |
+          sw_vers
+          uname -m
+          clang --version | head -2
+          xcode-select -p
+
+      - name: Install zstd (for .bin.zst firmware blobs)
+        run: brew install zstd || true
+
+      - name: Fetch MacKernelSDK (from RDNA4FB)
+        run: |
+          git clone --depth 1 https://github.com/somestupidgirl/RDNA4FB "$RUNNER_TEMP/RDNA4FB"
+          test -d "$RUNNER_TEMP/RDNA4FB/MacKernelSDK" || { echo "MacKernelSDK not found"; exit 1; }
+
+      - name: Fetch AMD firmware (sparse checkout, amdgpu/ only)
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse \
+            https://gitlab.com/kernel-firmware/linux-firmware.git "$RUNNER_TEMP/linux-firmware"
+          cd "$RUNNER_TEMP/linux-firmware"
+          git sparse-checkout set amdgpu
+          ls amdgpu | head -5
+
+      - name: Copy firmware into the kext tree
+        run: ./tools/fetch-firmware.sh "$RUNNER_TEMP/linux-firmware"
+
+      - name: Build
+        run: make -C src/navi48-bringup MKSDK="$RUNNER_TEMP/RDNA4FB/MacKernelSDK" all
+
+      - name: Verify artifact
+        run: |
+          set -e
+          KEXT=src/navi48-bringup/build/Navi48Bringup.kext
+          test -d "$KEXT"
+          BIN="$KEXT/Contents/MacOS/Navi48Bringup"
+          dwarfdump --uuid "$BIN"
+          echo "--- undefined symbols (should be kernel/IOKit/KPI only) ---"
+          nm -u -arch x86_64 "$BIN" | head -30 || true
+          echo "--- signature ---"
+          codesign -dv "$KEXT" 2>&1 | head -5 || true
+          du -sh "$KEXT"
+
+      - name: Upload kext
+        uses: actions/upload-artifact@v4
+        with:
+          name: Navi48Bringup-kext
+          path: src/navi48-bringup/build/Navi48Bringup.kext
+          if-no-files-found: error
