@@ -46,8 +46,28 @@ jobs:
 
       - name: Fetch MacKernelSDK (from RDNA4FB)
         run: |
+          set -euo pipefail
           git clone --depth 1 https://github.com/somestupidgirl/RDNA4FB "$RUNNER_TEMP/RDNA4FB"
-          test -d "$RUNNER_TEMP/RDNA4FB/MacKernelSDK" || { echo "MacKernelSDK not found"; exit 1; }
+          # MacKernelSDK 是 submodule（mode 160000 → acidanthera/MacKernelSDK），
+          # 普通浅克隆只会建出空目录，必须显式初始化，否则编译期找不到内核头文件。
+          git -C "$RUNNER_TEMP/RDNA4FB" submodule update --init --depth 1 MacKernelSDK
+          MK="$RUNNER_TEMP/RDNA4FB/MacKernelSDK"
+          test -f "$MK/Headers/libkern/libkern.h" || { echo "MacKernelSDK headers missing"; exit 1; }
+          test -f "$MK/Library/x86_64/libkmod.a"  || { echo "libkmod.a missing"; exit 1; }
+          echo "MacKernelSDK commit: $(git -C "$MK" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+          ls "$MK/Headers" | wc -l
+
+      - name: Fix libkmodc++ search path
+        run: |
+          set -euo pipefail
+          MK="$RUNNER_TEMP/RDNA4FB/MacKernelSDK"
+          # Makefile 链接参数为 -L$MK/Library/x86_64 -lkmodc++，但 x86_64/ 目录里只有 libkmod.a。
+          # libkmodc++.a 仅存在于 Library/universal/（fat：x86_64 + arm64），补一份到 x86_64/ 即可被找到。
+          if [ ! -f "$MK/Library/x86_64/libkmodc++.a" ]; then
+            cp "$MK/Library/universal/libkmodc++.a" "$MK/Library/x86_64/libkmodc++.a"
+            echo "copied libkmodc++.a -> Library/x86_64/"
+          fi
+          ls -l "$MK/Library/x86_64/"
 
       - name: Fetch AMD firmware (sparse checkout, amdgpu/ only)
         run: |
@@ -61,7 +81,9 @@ jobs:
         run: ./tools/fetch-firmware.sh "$RUNNER_TEMP/linux-firmware"
 
       - name: Build
-        run: make -C src/navi48-bringup MKSDK="$RUNNER_TEMP/RDNA4FB/MacKernelSDK" all
+        run: |
+          set -o pipefail
+          make -C src/navi48-bringup MKSDK="$RUNNER_TEMP/RDNA4FB/MacKernelSDK" all 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       - name: Verify artifact
         run: |
